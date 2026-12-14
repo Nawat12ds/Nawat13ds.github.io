@@ -54,7 +54,7 @@ body {
 .role-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
 .role-card {
     border: 2px solid #334155; border-radius: 12px; padding: 14px 10px; text-align: center;
-    cursor: pointer; transition: all 0.2s; background: #0f172a;
+    cursor: pointer; transition: all 0.2s; background: #0f172a; user-select: none;
 }
 .role-card:hover { border-color: #64748b; }
 .role-card.selected { border-color: #38bdf8; background: #0c4a6e; }
@@ -227,23 +227,34 @@ header {
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 // =====================================================
-//  1) ใส่ค่า Firebase ของคุณตรงนี้ (Project settings → Your apps → Web app)
+//  1) ใส่ค่า Firebase ของคุณตรงนี้
+//  Firebase Console → ⚙️ Project settings → Your apps → Web app → firebaseConfig
+//  ต้องแก้ apiKey และ appId ให้เป็นค่าจริงของคุณ
 // =====================================================
 const firebaseConfig = {
-    apiKey: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/",
+    apiKey: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/",                  // ขึ้นต้นด้วย AIza...
     authDomain: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/",
-    databaseURL: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/",
+    databaseURL: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app",
     projectId: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/",
-    appId: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/"
+    appId: "https://abube-3da54-default-rtdb.asia-southeast1.firebasedatabase.app/"                     // รูปแบบ 1:xxxxxxxx:web:xxxxxxxx
 };
 
-const firebaseConfigured = !String(firebaseConfig.apiKey).startsWith("YOUR_");
+let firebaseConfigured = String(firebaseConfig.apiKey).startsWith("AIza") &&
+                         !String(firebaseConfig.appId).startsWith("YOUR_");
 let auth = null, db = null;
+
 if (firebaseConfigured) {
-    firebase.initializeApp(firebaseConfig);
-    auth = firebase.auth();
-    db = firebase.database();
+    try {
+        firebase.initializeApp(firebaseConfig);
+        auth = firebase.auth();
+        db = firebase.database();
+    } catch (e) {
+        console.error('Firebase init failed:', e);
+        firebaseConfigured = false;
+    }
 }
+
+const CONFIG_ERROR_TEXT = 'ยังไม่ได้ตั้งค่า firebaseConfig (apiKey / appId) ในไฟล์นี้';
 
 // =====================================================
 //  State
@@ -292,6 +303,7 @@ function authErrorText(e) {
         case 'auth/too-many-requests': return 'ลองผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
         case 'auth/network-request-failed': return 'เชื่อมต่ออินเทอร์เน็ตไม่ได้';
         case 'auth/operation-not-allowed': return 'ยังไม่ได้เปิด Email/Password ใน Firebase Authentication';
+        case 'auth/invalid-api-key': return 'apiKey ของ Firebase ไม่ถูกต้อง';
         default: return 'เกิดข้อผิดพลาด: ' + ((e && e.message) || e);
     }
 }
@@ -319,7 +331,10 @@ function getActiveUsers() {
 }
 
 function nameOf(uid) {
-    return (cache.profiles[uid] && cache.profiles[uid].name) || uid;
+    if (cache.profiles[uid] && cache.profiles[uid].name) return cache.profiles[uid].name;
+    // fallback: ใช้ชื่อจากข้อความของผู้ใช้คนนั้น
+    const m = getConv(uid).messages.find(x => x.role === 'user');
+    return (m && m.sender) || uid;
 }
 
 function onDataChanged() {
@@ -336,23 +351,27 @@ function onDbError(err) {
 
 function attachListeners() {
     detachListeners();
-    const pRef = db.ref('profiles');
-    const cRef = currentUser.role === 'staff'
+    const isStaff = currentUser.role === 'staff';
+    const cRef = isStaff
         ? db.ref('conversations')
         : db.ref('conversations/' + currentUser.uid);
 
-    pRef.on('value', snap => {
-        cache.profiles = snap.val() || {};
-        onDataChanged();
-    }, onDbError);
-
     cRef.on('value', snap => {
         const v = snap.val() || {};
-        cache.conversations = currentUser.role === 'staff' ? v : { [currentUser.uid]: v };
+        cache.conversations = isStaff ? v : { [currentUser.uid]: v };
         onDataChanged();
     }, onDbError);
+    activeRefs = [cRef];
 
-    activeRefs = [pRef, cRef];
+    // เฉพาะคนตอบเท่านั้นที่ต้องอ่านโปรไฟล์ทั้งหมด (เพื่อแสดงชื่อผู้ใช้)
+    if (isStaff) {
+        const pRef = db.ref('profiles');
+        pRef.on('value', snap => {
+            cache.profiles = snap.val() || {};
+            onDataChanged();
+        }, onDbError);
+        activeRefs.push(pRef);
+    }
 }
 
 function detachListeners() {
@@ -372,6 +391,8 @@ function showLogin() {
 function showRegister() {
     showScreen('register');
     $('loginError').classList.add('hidden');
+    $('regError').classList.add('hidden');
+    $('regSuccess').classList.add('hidden');
     selectedRole = null;
     $('roleUser').classList.remove('selected');
     $('roleStaff').classList.remove('selected');
@@ -380,6 +401,7 @@ function selectRole(role) {
     selectedRole = role;
     $('roleUser').classList.toggle('selected', role === 'user');
     $('roleStaff').classList.toggle('selected', role === 'staff');
+    $('regError').classList.add('hidden');
 }
 
 async function handleRegister() {
@@ -390,7 +412,7 @@ async function handleRegister() {
     err.classList.add('hidden');
     success.classList.add('hidden');
 
-    if (!firebaseConfigured) return showError(err, 'ยังไม่ได้ตั้งค่า firebaseConfig ในไฟล์ index.html');
+    if (!firebaseConfigured) return showError(err, CONFIG_ERROR_TEXT);
     if (!username || !password) return showError(err, 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน');
     if (!selectedRole) return showError(err, 'กรุณาเลือกบทบาท (คนถาม หรือ คนตอบ)');
     if (username.length < 2) return showError(err, 'ชื่อผู้ใช้สั้นเกินไป');
@@ -430,7 +452,7 @@ async function handleLogin() {
     const err = $('loginError');
     err.classList.add('hidden');
 
-    if (!firebaseConfigured) return showError(err, 'ยังไม่ได้ตั้งค่า firebaseConfig ในไฟล์ index.html');
+    if (!firebaseConfigured) return showError(err, CONFIG_ERROR_TEXT);
     if (!username || !password) return showError(err, 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน');
 
     const btn = $('btnLogin');
@@ -483,7 +505,7 @@ if (firebaseConfigured) {
         }
     });
 } else {
-    showError($('loginError'), 'ยังไม่ได้ตั้งค่า firebaseConfig ในไฟล์ index.html');
+    showError($('loginError'), CONFIG_ERROR_TEXT);
 }
 
 // =====================================================
@@ -535,9 +557,9 @@ function updatePersonaUI() {
 
     if (currentUser.role === 'staff' && selectedUserId) {
         const p = getConv(selectedUserId).persona;
-        $('currentPersonaDisplay').textContent = `ตัวละคร: ${personaNames[p]}`;
+        $('currentPersonaDisplay').textContent = `ตัวละคร: ${personaNames[p] || p}`;
         $('currentPersonaDisplay').classList.remove('hidden');
-        $('aiPersonaLabel').textContent = `(${personaNames[p]})`;
+        $('aiPersonaLabel').textContent = `(${personaNames[p] || p})`;
     } else {
         $('currentPersonaDisplay').classList.add('hidden');
         $('aiPersonaLabel').textContent = '';
